@@ -224,6 +224,7 @@ impl App {
 
         // tidy old undo backups without holding up the window
         let days = settings.backup_days;
+        let put_back = backup::recover();
         std::thread::spawn(move || backup::clean_up(days));
 
         let mut app = Self {
@@ -290,6 +291,13 @@ impl App {
         }
         if !args.is_empty() {
             app.add_paths(args, ctx);
+        }
+        if !put_back.is_empty() {
+            for v in &put_back {
+                app.log.push((LogKind::Warning, format!("Its last edit was cut off, so it was put back as it was before: {}", v.display())));
+            }
+            let n = put_back.len();
+            app.status = Some((StatusKind::Info, format!("{n} video{} put back: the last edit was cut off before it finished", plural(n))));
         }
         app
     }
@@ -979,10 +987,11 @@ impl App {
             winutil::open_url(&r.page);
             return;
         };
+        let sha256 = r.sha256.clone();
         let (tx, rx) = channel();
         let c = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(update::download(&url, &name));
+            let _ = tx.send(update::download(&url, &name, &sha256));
             c.request_repaint();
         });
         self.update.download_rx = Some(rx);

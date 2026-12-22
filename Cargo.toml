@@ -1,7 +1,7 @@
 # Flash Metadata Editor workspace: the app (this package) and its installer (setup/).
 # The version below is the ONLY place to change it: the app, the MSI and Setup.exe all use it.
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 license = "BSD-2-Clause"
 authors = ["Anthony Pannett"]
@@ -27,6 +27,8 @@ path = "src/main.rs"
 # Pinned: the UI code is written against these exact versions.
 eframe = "=0.29.1"
 rfd = "=0.15.0"
+# Checks a downloaded update against the checksum GitHub lists for it.
+sha2 = "0.10"
 
 [build-dependencies]
 winresource = "0.1"

@@ -897,7 +897,11 @@ pub enum Placement {
 }
 
 /// Apply `edit` to the file. Returns how to undo it.
-pub fn apply(path: &Path, edit: &Edit) -> Result<(Restore, Placement), String> {
+///
+/// `save` gets that undo data, and the length the file will have, before the first byte of the
+/// file is changed; if it fails, the file is left alone. If writing fails part-way, the file is
+/// put back straight away.
+pub fn apply(path: &Path, edit: &Edit, save: &mut dyn FnMut(&Restore, u64) -> Result<(), String>) -> Result<(Restore, Placement), String> {
     let mut f = OpenOptions::new()
         .read(true)
         .write(true)
@@ -914,57 +918,112 @@ pub fn apply(path: &Path, edit: &Edit) -> Result<(Restore, Placement), String> {
     let moov_end = l.moov_off + l.moov_size;
     let at_end = moov_end + l.free_after >= l.file_len && !l.truncated;
     let room = l.moov_size + l.free_after;
-
-    // 1) fits where it is (or the index is the last thing in the file)
     let spare = room.saturating_sub(new_size);
+
+    // Work out every write first: (where, what), in order; None = wait until it's all on the disk.
+    let mut writes: Vec<Option<(u64, Vec<u8>)>> = Vec::new();
+    let mut cut_to = None;
+    let placement;
     if new_size <= room && (spare == 0 || spare >= 8 || at_end) {
+        // 1) fits where it is (or the index is the last thing in the file)
         let region = room.min(l.file_len - l.moov_off);
         restore.patches.push((l.moov_off, read_at(&mut f, l.moov_off, region)?));
         let mut bytes = new_moov;
         if spare >= 8 {
             bytes.extend_from_slice(&free_box(spare));
         }
-        write_at(&mut f, l.moov_off, &bytes)?;
+        writes.push(Some((l.moov_off, bytes)));
         if at_end && spare > 0 && spare < 8 {
-            f.set_len(l.moov_off + new_size).map_err(|e| e.to_string())?;
+            cut_to = Some(l.moov_off + new_size);
         }
-        f.sync_all().map_err(|e| e.to_string())?;
-        return Ok((restore, Placement::InPlace));
-    }
-    if at_end {
+        placement = Placement::InPlace;
+    } else if at_end {
         // the index is last: just let it grow into new space
         restore.patches.push((l.moov_off, read_at(&mut f, l.moov_off, l.file_len - l.moov_off)?));
         let mut bytes = new_moov;
         bytes.extend_from_slice(&free_box(PADDING));
-        write_at(&mut f, l.moov_off, &bytes)?;
-        f.sync_all().map_err(|e| e.to_string())?;
-        return Ok((restore, Placement::InPlace));
+        writes.push(Some((l.moov_off, bytes)));
+        placement = Placement::InPlace;
+    } else {
+        // 2) add the index at the end of the file, then retire the old one
+        if l.truncated {
+            return Err("This file looks incomplete (cut short), and the new details don't fit in its existing space, so it was left unchanged.".into());
+        }
+        if l.fragmented {
+            return Err("This is a fragmented MP4. Its index can't grow without rewriting the whole file, so it was left unchanged.".into());
+        }
+        if let Some((off, len)) = l.open_ended {
+            // the last box says "runs to the end of the file": give it its real size first
+            if len > u32::MAX as u64 {
+                return Err("This file's layout doesn't allow adding to its end without rewriting it, so it was left unchanged.".into());
+            }
+            restore.patches.push((off, read_at(&mut f, off, 4)?));
+            writes.push(Some((off, (len as u32).to_be_bytes().to_vec())));
+        }
+        let mut bytes = new_moov;
+        bytes.extend_from_slice(&free_box(PADDING));
+        writes.push(Some((l.file_len, bytes)));
+        // only once the new index is safely written, turn the old one into spare space
+        writes.push(None);
+        restore.patches.push((l.moov_off + 4, read_at(&mut f, l.moov_off + 4, 4)?));
+        writes.push(Some((l.moov_off + 4, b"free".to_vec())));
+        placement = Placement::MovedToEnd;
     }
 
-    // 2) add the index at the end of the file, then retire the old one
-    if l.truncated {
-        return Err("This file looks incomplete (cut short), and the new details don't fit in its existing space, so it was left unchanged.".into());
-    }
-    if l.fragmented {
-        return Err("This is a fragmented MP4. Its index can't grow without rewriting the whole file, so it was left unchanged.".into());
-    }
-    if let Some((off, len)) = l.open_ended {
-        // the last box says "runs to the end of the file": give it its real size first
-        if len > u32::MAX as u64 {
-            return Err("This file's layout doesn't allow adding to its end without rewriting it, so it was left unchanged.".into());
+    let longest = writes.iter().flatten().map(|(off, b)| off + b.len() as u64).fold(l.file_len, u64::max);
+    save(&restore, longest)?;
+
+    let done = (|| -> Result<(), String> {
+        for w in &writes {
+            match w {
+                Some((off, bytes)) => write_at(&mut f, *off, bytes)?,
+                None => f.sync_all().map_err(|e| e.to_string())?,
+            }
         }
-        restore.patches.push((off, read_at(&mut f, off, 4)?));
-        write_at(&mut f, off, &(len as u32).to_be_bytes())?;
+        if let Some(len) = cut_to {
+            f.set_len(len).map_err(|e| e.to_string())?;
+        }
+        f.sync_all().map_err(|e| e.to_string())
+    })();
+    drop(f);
+    if let Err(e) = done {
+        return Err(match undo(path, &restore) {
+            Ok(()) => format!("{e}. The file was put back as it was."),
+            Err(e2) => format!("{e}. {NOT_PUT_BACK} ({e2}); that's tried again the next time Flash Metadata Editor starts."),
+        });
     }
-    let mut bytes = new_moov;
-    bytes.extend_from_slice(&free_box(PADDING));
-    write_at(&mut f, l.file_len, &bytes)?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    // only now that the new index is safely written, turn the old one into spare space
-    restore.patches.push((l.moov_off + 4, read_at(&mut f, l.moov_off + 4, 4)?));
-    write_at(&mut f, l.moov_off + 4, b"free")?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    Ok((restore, Placement::MovedToEnd))
+    Ok((restore, placement))
+}
+
+/// In the error when a file is left half-written.
+pub const NOT_PUT_BACK: &str = "The file couldn't be put back yet";
+
+/// A few short pieces of the file that the edit won't touch, to recognise it by later.
+pub fn samples(path: &Path, r: &Restore) -> Result<Vec<(u64, Vec<u8>)>, String> {
+    const N: u64 = 16;
+    const LEN: u64 = 64;
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for i in 0..N {
+        let off = r.original_len / N * i;
+        let len = LEN.min(r.original_len - off);
+        let touched = r.patches.iter().any(|(p, b)| off < p + b.len() as u64 && *p < off + len);
+        if len > 0 && !touched {
+            out.push((off, read_at(&mut f, off, len)?));
+        }
+    }
+    Ok(out)
+}
+
+/// Is this still the file the samples were taken from, whole or part-way through its edit?
+pub fn same_file(path: &Path, r: &Restore, longest: u64, samples: &[(u64, Vec<u8>)]) -> bool {
+    let Ok(mut f) = File::open(path) else { return false };
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return false };
+    let shortest = r.patches.iter().map(|p| p.0).fold(r.original_len, u64::min);
+    len >= shortest
+        && len <= longest
+        && !samples.is_empty()
+        && samples.iter().all(|(off, b)| read_at(&mut f, *off, b.len() as u64).is_ok_and(|now| now == *b))
 }
 
 /// Put a file back exactly as it was before `apply`.
@@ -1040,6 +1099,54 @@ mod tests {
         p
     }
 
+    fn long_title() -> Edit {
+        Edit { title: Some("A much longer title than before".into()), ..Default::default() }
+    }
+
+    #[test]
+    fn nothing_is_written_when_the_undo_data_cannot_be_saved() {
+        for moov_last in [false, true] {
+            let orig = tiny(moov_last);
+            let p = tmp(if moov_last { "nosave-end" } else { "nosave-front" }, &orig);
+            assert!(apply(&p, &long_title(), &mut |_, _| Err("disk full".into())).is_err());
+            assert_eq!(std::fs::read(&p).unwrap(), orig);
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Cut the edit off after every possible number of bytes: the undo data saved beforehand
+    /// always brings the original back.
+    #[test]
+    fn a_cut_off_edit_can_always_be_put_back() {
+        for moov_last in [false, true] {
+            let orig = tiny(moov_last);
+            let p = tmp(if moov_last { "cut-end" } else { "cut-front" }, &orig);
+            let mut saved = None;
+            apply(&p, &long_title(), &mut |r, longest| {
+                saved = Some((r.clone(), longest, samples(&p, r)?));
+                Ok(())
+            })
+            .unwrap();
+            let after = std::fs::read(&p).unwrap();
+            let (r, longest, seen) = saved.unwrap();
+            for cut in (0..=after.len()).step_by(37) {
+                // the first `cut` bytes are the new ones, the rest still the old ones
+                let mut half = after[..cut].to_vec();
+                half.extend_from_slice(orig.get(cut..).unwrap_or(&[]));
+                std::fs::write(&p, &half).unwrap();
+                assert!(same_file(&p, &r, longest, &seen), "cut at {cut}");
+                undo(&p, &r).unwrap();
+                assert!(std::fs::read(&p).unwrap() == orig, "cut at {cut}");
+            }
+            // another video saved under the same name isn't touched
+            let mut other = orig.clone();
+            other.iter_mut().for_each(|b| *b = b.wrapping_add(1));
+            std::fs::write(&p, &other).unwrap();
+            assert!(!same_file(&p, &r, longest, &seen));
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
     #[test]
     fn edit_grows_moves_to_end_and_undoes() {
         let orig = tiny(false);
@@ -1055,7 +1162,7 @@ mod tests {
             tags: Tags { show: Some("Show".into()), season: Some(1), episode: Some(5), ..Default::default() },
             ..Default::default()
         };
-        let (restore, place) = apply(&p, &edit).unwrap();
+        let (restore, place) = apply(&p, &edit, &mut |_, _| Ok(())).unwrap();
         assert_eq!(place, Placement::MovedToEnd);
         let after = probe(&p).unwrap();
         assert_eq!(after.title, "A much longer title than before");
@@ -1072,7 +1179,7 @@ mod tests {
 
         // a second, smaller edit now fits in place
         let edit2 = Edit { title: Some("Short".into()), ..Default::default() };
-        let (restore2, place2) = apply(&p, &edit2).unwrap();
+        let (restore2, place2) = apply(&p, &edit2, &mut |_, _| Ok(())).unwrap();
         assert_eq!(place2, Placement::InPlace);
         assert_eq!(probe(&p).unwrap().title, "Short");
 
@@ -1088,7 +1195,7 @@ mod tests {
         let orig = tiny(true);
         let p = tmp("end", &orig);
         let edit = Edit { title: Some("Title".into()), ..Default::default() };
-        let (restore, place) = apply(&p, &edit).unwrap();
+        let (restore, place) = apply(&p, &edit, &mut |_, _| Ok(())).unwrap();
         assert_eq!(place, Placement::InPlace);
         assert_eq!(probe(&p).unwrap().title, "Title");
         undo(&p, &restore).unwrap();
@@ -1140,7 +1247,7 @@ mod real_files {
             cover,
             tracks,
         };
-        let (r, place) = apply(&p, &edit).unwrap();
+        let (r, place) = apply(&p, &edit, &mut |_, _| Ok(())).unwrap();
         eprintln!("PLACEMENT {place:?}");
         std::fs::write(&restore_path, r.to_bytes()).unwrap();
         eprintln!("AFTER {:#?}", probe(&p).unwrap());
@@ -1157,7 +1264,7 @@ mod damaged {
             let before = std::fs::read(&p).unwrap();
             let probe = super::probe(&p);
             let edit = super::Edit { title: Some("x".repeat(500)), ..Default::default() };
-            let applied = super::apply(&p, &edit);
+            let applied = super::apply(&p, &edit, &mut |_, _| Ok(()));
             eprintln!("{f}: probe={:?} apply={:?}", probe.as_ref().map(|i| i.tracks.len()), applied.as_ref().map(|r| r.1));
             if applied.is_err() {
                 assert_eq!(std::fs::read(&p).unwrap(), before, "{f} changed although the edit failed");

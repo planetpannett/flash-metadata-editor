@@ -193,6 +193,7 @@ fn edit_inner(plan: &FilePlan, data: &str, o: &Options) -> Outcome {
     let file = &plan.file;
     let mut log = Vec::new();
     let before = modified(file);
+    let stamp_before = probe::stamp(file);
     let mut record = FileRecord {
         path: file.clone(),
         format: plan.format.unwrap_or(Format::Matroska),
@@ -221,14 +222,15 @@ fn edit_inner(plan: &FilePlan, data: &str, o: &Options) -> Outcome {
             if let Err(e) = std::fs::create_dir_all(&o.backup_dir) {
                 return failed(&mut log, format!("Couldn't create the undo folder ({e}), so the file was left unchanged"));
             }
-            match mp4::apply(file, &edit) {
+            // The undo data is on the disk before the video is touched, so even a power cut
+            // part-way can be put right (see backup::recover).
+            let done = mp4::apply(file, &edit, &mut |r, longest| backup::begin_mp4(&o.backup_dir, data, file, r, longest));
+            if !done.as_ref().is_err_and(|e| e.contains(mp4::NOT_PUT_BACK)) {
+                backup::end_mp4(&o.backup_dir, data);
+            }
+            match done {
                 Err(e) => return failed(&mut log, e),
-                Ok((restore, placement)) => {
-                    let path = o.backup_dir.join(format!("{data}.restore"));
-                    if let Err(e) = std::fs::write(&path, restore.to_bytes()) {
-                        log.push((LogKind::Warning, format!("Changed, but the undo backup couldn't be saved ({e})")));
-                        status = Status::Warnings;
-                    }
+                Ok((_, placement)) => {
                     log.push((
                         LogKind::Info,
                         match placement {
@@ -298,8 +300,26 @@ fn edit_inner(plan: &FilePlan, data: &str, o: &Options) -> Outcome {
             match code {
                 Some(0) => {}
                 Some(1) => status = Status::Warnings,
-                Some(c) => return failed(&mut log, format!("mkvpropedit failed (exit code {c})")),
-                None => return failed(&mut log, "mkvpropedit didn't finish".into()),
+                other => {
+                    let why = match other {
+                        Some(c) => format!("mkvpropedit failed (exit code {c})"),
+                        None => "mkvpropedit didn't finish".into(),
+                    };
+                    // It may have changed some of the file before it failed: keep what undoes that.
+                    if probe::stamp(file) == stamp_before {
+                        return failed(&mut log, why);
+                    }
+                    if o.keep_dates {
+                        backup::set_modified(file, before);
+                    }
+                    let st = probe::stamp(file);
+                    record.ok = true;
+                    record.after_len = st.0;
+                    record.after_modified = backup::time_to_text(st.1);
+                    let mut out = failed(&mut log, format!("{why}. Part of the file was changed: use Undo to put it back"));
+                    out.record = Some(record);
+                    return out;
+                }
             }
             if !op.undo_complete {
                 log.push((LogKind::Warning, "Extra parameters were used: those changes can't be undone".into()));

@@ -218,6 +218,90 @@ pub fn list(limit: usize) -> Vec<Batch> {
     out
 }
 
+/// Save a file and wait until it's really on the disk.
+pub fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+/// A note kept while an MP4 / MOV is being written: which file, and what it takes to recognise
+/// it. Still there when the app starts = the edit was cut off (power cut, crash).
+fn unfinished_file(dir: &Path, data: &str) -> PathBuf {
+    dir.join(format!("{data}.unfinished"))
+}
+
+/// Save the undo data and the note, before the video itself is touched.
+pub fn begin_mp4(dir: &Path, data: &str, video: &Path, r: &crate::mp4::Restore, longest: u64) -> Result<(), String> {
+    let samples = crate::mp4::samples(video, r)?;
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let list: Vec<String> = samples.iter().map(|(off, b)| format!("{{\"at\":{off},\"bytes\":{}}}", q(&hex(b)))).collect();
+    let modified = std::fs::metadata(video).and_then(|m| m.modified()).ok();
+    let note = format!(
+        "{{\"path\":{},\"longest\":{longest},\"modified\":{},\"samples\":[{}]}}",
+        q(&video.to_string_lossy()),
+        q(&time_to_text(modified)),
+        list.join(",")
+    );
+    write_synced(&dir.join(format!("{data}.restore")), &r.to_bytes())
+        .and_then(|_| write_synced(&unfinished_file(dir, data), note.as_bytes()))
+        .map_err(|e| format!("Couldn't save the undo backup ({e}), so the file was left unchanged"))
+}
+
+/// The video is complete again (edited, or put back).
+pub fn end_mp4(dir: &Path, data: &str) {
+    let _ = std::fs::remove_file(unfinished_file(dir, data));
+}
+
+/// Put back videos whose edit was cut off last time. Returns the ones that were.
+pub fn recover() -> Vec<PathBuf> {
+    recover_in(&root())
+}
+
+fn recover_in(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for batch in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        for e in std::fs::read_dir(batch.path()).into_iter().flatten().flatten() {
+            let note = e.path();
+            if note.extension().is_none_or(|x| x != "unfinished") {
+                continue;
+            }
+            let Some(v) = std::fs::read_to_string(&note).ok().and_then(|t| json::parse(&t).ok()) else {
+                let _ = std::fs::remove_file(&note); // cut off while the note was written: the video wasn't touched yet
+                continue;
+            };
+            let video = PathBuf::from(v.get("path").and_then(Value::as_str).unwrap_or(""));
+            if !video.is_file() {
+                continue; // its drive may not be connected: try again next time
+            }
+            let longest = v.get("longest").and_then(Value::as_u64).unwrap_or(0);
+            let samples: Vec<(u64, Vec<u8>)> = v
+                .get("samples")
+                .and_then(Value::as_array)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|s| {
+                    let hex = s.get("bytes").and_then(Value::as_str)?;
+                    let bytes = (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()?;
+                    Some((s.get("at").and_then(Value::as_u64)?, bytes))
+                })
+                .collect();
+            let restore = std::fs::read(note.with_extension("restore")).ok().and_then(|b| crate::mp4::Restore::from_bytes(&b));
+            let ours = restore.as_ref().is_some_and(|r| crate::mp4::same_file(&video, r, longest, &samples));
+            if let (Some(r), true) = (restore, ours) {
+                if crate::mp4::undo(&video, &r).is_err() {
+                    continue; // in use or read-only right now: try again next time
+                }
+                set_modified(&video, v.get("modified").and_then(Value::as_str).and_then(text_to_time));
+                out.push(video);
+            }
+            let _ = std::fs::remove_file(&note);
+        }
+    }
+    out
+}
+
 /// Remove batches older than `days` (0 = keep forever).
 pub fn clean_up(days: u32) {
     if days == 0 {
@@ -248,6 +332,32 @@ pub fn set_modified(p: &Path, t: Option<SystemTime>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_off_edit_is_put_back_at_the_next_start() {
+        let root = std::env::temp_dir().join(format!("fme-recover-{}", std::process::id()));
+        let dir = root.join("batch");
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = root.join("A \"film\".mp4");
+        let orig: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&video, &orig).unwrap();
+        let r = crate::mp4::Restore { original_len: 5000, patches: vec![(100, orig[100..400].to_vec())] };
+        begin_mp4(&dir, "f0", &video, &r, 5600).unwrap();
+        let mut half = orig.clone();
+        half[100..250].fill(0xEE);
+        half.extend_from_slice(&[1; 300]);
+        std::fs::write(&video, &half).unwrap();
+        assert_eq!(recover_in(&root), vec![video.clone()]);
+        assert_eq!(std::fs::read(&video).unwrap(), orig);
+        assert!(recover_in(&root).is_empty());
+        // finished normally: left alone
+        begin_mp4(&dir, "f1", &video, &r, 5600).unwrap();
+        std::fs::write(&video, &half).unwrap();
+        end_mp4(&dir, "f1");
+        assert!(recover_in(&root).is_empty());
+        assert_eq!(std::fs::read(&video).unwrap(), half);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn json_roundtrip() {
