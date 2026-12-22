@@ -549,3 +549,132 @@ mod mkv_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+mod stress {
+    use super::*;
+    use crate::model::{Changes, CoverMode, NameCond, Rule};
+    use crate::plan::{plan_all, Langs};
+
+    fn md5(p: &Path) -> Vec<u8> {
+        std::fs::read(p).unwrap()
+    }
+
+    /// 60 mixed files, 4 at a time, then everything undone: every file must be
+    /// byte-identical again (MP4/MOV) or have the same details (MKV).
+    #[test]
+    #[ignore]
+    fn batch_of_sixty() {
+        let dir = std::env::temp_dir().join(format!("fme-stress-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy("/tmp/media/poster.jpg", dir.join("poster.jpg")).unwrap();
+        let srcs = [
+            ("/tmp/media/orig-fast.mp4", "mp4"),
+            ("/tmp/media/orig-slow.mp4", "m4v"),
+            ("/tmp/media/orig-mov.mov", "mov"),
+            ("/tmp/media/orig-The Expanse - S01E05 - Back to the Butcher.mkv", "mkv"),
+        ];
+        let mut files = Vec::new();
+        for i in 0..60 {
+            let (src, ext) = srcs[i % 4];
+            let f = dir.join(format!("Show Name - S02E{:02} - Episode {i}.{ext}", i + 1));
+            std::fs::copy(src, &f).unwrap();
+            files.push(f);
+        }
+        let originals: Vec<Vec<u8>> = files.iter().map(|f| md5(f)).collect();
+        let before: Vec<_> = files.iter().map(|f| probe::probe("mkvmerge", f).unwrap()).collect();
+
+        let codes = ["und", "eng", "jpn", "ger"];
+        let names = ["Undetermined", "English", "Japanese", "German"];
+        let langs = Langs { codes: &codes, names: &names };
+        let mut ch = Changes::new(0);
+        ch.general.set_title = true;
+        ch.general.title.text = "{show} - S{season}E{episode} - {episode_title}".into();
+        ch.meta.set = true;
+        ch.meta.genre = "Drama".into();
+        ch.cover.set = true;
+        ch.cover.mode = CoverMode::FromFolder;
+        let a = &mut ch.kinds[1];
+        a.use_rules = true;
+        a.only_one_default = true;
+        let mut r = Rule::new(0);
+        r.language = Some(1);
+        r.name_cond = NameCond::DoesntContain;
+        r.name_text = "commentary".into();
+        r.track.default.set = true;
+        r.track.set_language = true;
+        r.track.language = 3;
+        a.rules.push(r);
+        let s = &mut ch.kinds[2].tracks[0];
+        s.edit = true;
+        s.forced.set = true;
+        s.set_name = true;
+        s.name.text = "Subs {num}".into();
+        s.name.numbering = true;
+
+        let infos = before.clone();
+        let lookup = |p: &Path| files.iter().position(|f| f == p).map(|i| Ok(infos[i].clone()));
+        let plans = plan_all(&files, &lookup, &ch, &langs);
+        assert!(plans.iter().all(|p| p.will_change()), "{:?}", plans.iter().map(|p| (&p.file, &p.notes)).collect::<Vec<_>>());
+        let opts = Options { tools: Tools { dir: Some(PathBuf::from("/usr/bin")) }, keep_dates: true, backup_dir: dir.join("backup") };
+        let tasks: Vec<Task> = plans.into_iter().enumerate().map(|(i, plan)| Task::Edit { plan, data: format!("f{i}") }).collect();
+        let t0 = std::time::Instant::now();
+        let r = Runner::start(tasks, 4, opts.clone(), || {});
+        let mut records = Vec::new();
+        for m in r.rx.iter() {
+            match m {
+                Msg::Done { outcome, file, .. } => {
+                    assert_eq!(outcome.status, Status::Ok, "{file:?} {:#?}", outcome.log);
+                    records.push(outcome.record.unwrap());
+                }
+                Msg::Finished { .. } => break,
+                _ => {}
+            }
+        }
+        eprintln!("edited 60 files in {:?}", t0.elapsed());
+        assert_eq!(records.len(), 60);
+        for (i, f) in files.iter().enumerate() {
+            let info = probe::probe("mkvmerge", f).unwrap();
+            assert_eq!(info.title, format!("Show Name - S02E{:02} - Episode {i}", i + 1), "{f:?}");
+            let audio = info.of_kind(crate::model::TrackKind::Audio);
+            let defaults = audio.iter().filter(|t| t.default).count();
+            assert!(defaults <= 1, "{f:?} has {defaults} default audio tracks");
+        }
+        // second pass: the same changes again should find (almost) nothing to do
+        let after: Vec<_> = files.iter().map(|f| probe::probe("mkvmerge", f).unwrap()).collect();
+        let lookup2 = |p: &Path| files.iter().position(|f| f == p).map(|i| Ok(after[i].clone()));
+        let again = plan_all(&files, &lookup2, &ch, &langs);
+        for p in &again {
+            for l in &p.lines {
+                assert!(
+                    matches!(l.what.as_str(), "Tags" | "Cover art") && p.format == Some(crate::model::Format::Matroska) || l.what == "Cover art",
+                    "unexpected second-pass change in {:?}: {l:?}",
+                    p.file
+                );
+            }
+        }
+
+        let tasks: Vec<Task> = records.into_iter().map(|record| Task::Undo { record, dir: dir.join("backup") }).collect();
+        let r = Runner::start(tasks, 4, opts, || {});
+        for m in r.rx.iter() {
+            match m {
+                Msg::Done { outcome, file, .. } => assert_eq!(outcome.status, Status::Ok, "{file:?} {:#?}", outcome.log),
+                Msg::Finished { .. } => break,
+                _ => {}
+            }
+        }
+        for (i, f) in files.iter().enumerate() {
+            if crate::model::Format::of(f) == Some(crate::model::Format::Mp4) {
+                assert!(md5(f) == originals[i], "{f:?} not byte-identical after undo");
+            } else {
+                let now = probe::probe("mkvmerge", f).unwrap();
+                assert_eq!(now.title, before[i].title);
+                assert_eq!(now.tracks, before[i].tracks);
+                assert_eq!(now.attachments.iter().map(|a| &a.name).collect::<Vec<_>>(), before[i].attachments.iter().map(|a| &a.name).collect::<Vec<_>>());
+                assert_eq!((now.has_chapters, now.has_global_tags), (before[i].has_chapters, before[i].has_global_tags));
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

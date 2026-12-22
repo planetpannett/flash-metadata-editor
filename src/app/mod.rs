@@ -392,6 +392,10 @@ impl App {
         let added = self.files.len() - before;
         if !dirs.is_empty() {
             self.start_scan(dirs, ctx);
+            if let Some(scan) = &mut self.scan {
+                scan.found += added;
+            }
+            return;
         }
         if added > 0 {
             self.status = Some((StatusKind::Success, format!("Added {} file{}", added, plural(added))));
@@ -565,12 +569,6 @@ impl App {
                 if !t.forced.set {
                     t.forced.value = ti.forced;
                 }
-            }
-        }
-        if !self.ch.general.set_title && !info.title.is_empty() {
-            // keep the pattern the user typed; only an empty field shows the current title
-            if self.ch.general.title.text.is_empty() {
-                self.ch.general.title.text = info.title.clone();
             }
         }
         self.filled_from = Some(first);
@@ -1340,9 +1338,7 @@ impl App {
                                         self.status = Some((StatusKind::Success, "Changes brought back".into()));
                                     }
                                 }
-                                let avail = ui.available_width() - 8.0;
-                                ui.add(egui::Label::new(RichText::new(text).size(13.0).color(color)).truncate()).on_hover_text("");
-                                let _ = avail;
+                                ui.add(egui::Label::new(RichText::new(text).size(13.0).color(color)).truncate());
                             } else {
                                 let n = self.files.len();
                                 let c = self.ch.count();

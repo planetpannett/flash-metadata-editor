@@ -55,6 +55,29 @@ jobs:
           Copy-Item "target\release\FlashMetadataEditor-Setup.exe" "dist\FlashMetadataEditor-$version-Setup.exe"
           Remove-Item dist\*.wixpdb -ErrorAction SilentlyContinue
 
+      - name: Install test (install, check, uninstall)
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem dist\*.msi | Select-Object -First 1).FullName
+          $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v install.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 60; throw "install failed ($($p.ExitCode))" }
+          $dir = (Get-ItemProperty "HKCU:\Software\Flash Metadata Editor\Install").Folder
+          Write-Host "Installed to $dir"
+          foreach ($f in "FlashMetadataEditor.exe", "LICENSE.txt", "mkvtoolnix\mkvpropedit.exe", "mkvtoolnix\mkvmerge.exe", "mkvtoolnix\mkvextract.exe", "mkvtoolnix\COPYING.txt", "mkvtoolnix\README.txt") {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
+          }
+          & (Join-Path $dir "mkvtoolnix\mkvpropedit.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "bundled mkvpropedit doesn't run" }
+          foreach ($e in "mkv", "webm", "mp4", "m4v", "mov") {
+            if (-not (Test-Path "HKCU:\Software\Classes\SystemFileAssociations\.$e\shell\FlashMetadataEditor\command")) { throw "no right-click entry for .$e" }
+          }
+          if (-not (Test-Path "HKCU:\Software\Classes\Directory\shell\FlashMetadataEditor")) { throw "no right-click entry for folders" }
+          $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall failed ($($p.ExitCode))" }
+          if (Test-Path (Join-Path $dir "FlashMetadataEditor.exe")) { throw "files left after uninstall" }
+          if (Test-Path "HKCU:\Software\Classes\SystemFileAssociations\.mp4\shell\FlashMetadataEditor") { throw "right-click entry left after uninstall" }
+          Write-Host "Install / uninstall test passed"
+
       - uses: actions/upload-artifact@v4
         with:
           name: installers

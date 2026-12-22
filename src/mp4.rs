@@ -321,6 +321,8 @@ struct Layout {
     /// the last top-level box, if it runs to the end of the file (size 0)
     open_ended: Option<(u64, u64)>,
     fragmented: bool,
+    /// a box claims to run past the end of the file (an unfinished download?)
+    truncated: bool,
 }
 
 fn layout(f: &mut File) -> Result<Layout, String> {
@@ -332,6 +334,7 @@ fn layout(f: &mut File) -> Result<Layout, String> {
     let mut open_ended = None;
     let mut fragmented = false;
     let mut seen_ftyp = false;
+    let mut truncated = false;
     while pos + 8 <= file_len {
         f.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
         let mut h = [0u8; 16];
@@ -354,6 +357,7 @@ fn layout(f: &mut File) -> Result<Layout, String> {
         };
         if size < 8 || pos + size > file_len {
             // a damaged / cut-short file: stop at what we understand
+            truncated = true;
             break;
         }
         match &kind {
@@ -371,8 +375,11 @@ fn layout(f: &mut File) -> Result<Layout, String> {
         pos += size;
     }
     let _ = seen_ftyp;
-    let (moov_off, moov_size) = moov.ok_or("No index (moov box) was found in this file")?;
-    Ok(Layout { moov_off, moov_size, free_after, file_len, open_ended, fragmented })
+    let (moov_off, moov_size) = moov.ok_or("This doesn't look like a complete MP4 / MOV file (its index is missing)")?;
+    if pos < file_len && moov.is_some() && pos + 8 > file_len {
+        truncated = true;
+    }
+    Ok(Layout { moov_off, moov_size, free_after, file_len, open_ended, fragmented, truncated })
 }
 
 fn read_moov(f: &mut File, l: &Layout) -> Result<Atom, String> {
@@ -727,9 +734,13 @@ fn update_qt_string(moov: &mut Atom, key: &Kind, value: &str) {
         if qt_string(d).is_some() {
             let lang = [d[2], d[3]];
             let mut n = Vec::with_capacity(value.len() + 4);
-            n.extend_from_slice(&(value.len().min(u16::MAX as usize) as u16).to_be_bytes());
+            let mut cut = value.len().min(u16::MAX as usize);
+            while !value.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            n.extend_from_slice(&(cut as u16).to_be_bytes());
             n.extend_from_slice(&lang);
-            n.extend_from_slice(&value.as_bytes()[..value.len().min(u16::MAX as usize)]);
+            n.extend_from_slice(&value.as_bytes()[..cut]);
             *d = n;
         }
     }
@@ -776,7 +787,11 @@ fn apply_to_moov(moov: &mut Atom, edit: &Edit) -> Result<(), String> {
                         let quicktime = &d[4..8] == b"mhlr";
                         d.truncate(24);
                         if quicktime {
-                            let n = &name.as_bytes()[..name.len().min(255)];
+                            let mut cut = name.len().min(255);
+                            while !name.is_char_boundary(cut) {
+                                cut -= 1;
+                            }
+                            let n = &name.as_bytes()[..cut];
                             d.push(n.len() as u8);
                             d.extend_from_slice(n);
                         } else {
@@ -885,7 +900,7 @@ pub fn apply(path: &Path, edit: &Edit) -> Result<(Restore, Placement), String> {
 
     let mut restore = Restore { original_len: l.file_len, patches: Vec::new() };
     let moov_end = l.moov_off + l.moov_size;
-    let at_end = moov_end + l.free_after >= l.file_len;
+    let at_end = moov_end + l.free_after >= l.file_len && !l.truncated;
     let room = l.moov_size + l.free_after;
 
     // 1) fits where it is (or the index is the last thing in the file)
@@ -915,6 +930,9 @@ pub fn apply(path: &Path, edit: &Edit) -> Result<(Restore, Placement), String> {
     }
 
     // 2) add the index at the end of the file, then retire the old one
+    if l.truncated {
+        return Err("This file looks incomplete (cut short), and the new details don't fit in its existing space, so it was left unchanged.".into());
+    }
     if l.fragmented {
         return Err("This is a fragmented MP4. Its index can't grow without rewriting the whole file, so it was left unchanged.".into());
     }
@@ -1114,5 +1132,24 @@ mod real_files {
         eprintln!("PLACEMENT {place:?}");
         std::fs::write(&restore_path, r.to_bytes()).unwrap();
         eprintln!("AFTER {:#?}", probe(&p).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod damaged {
+    #[test]
+    #[ignore]
+    fn damaged_files_fail_cleanly() {
+        for f in ["cut-front.mp4", "cut-end.mp4", "notvideo.mp4", "empty.mov"] {
+            let p = std::path::PathBuf::from("/tmp/bad").join(f);
+            let before = std::fs::read(&p).unwrap();
+            let probe = super::probe(&p);
+            let edit = super::Edit { title: Some("x".repeat(500)), ..Default::default() };
+            let applied = super::apply(&p, &edit);
+            eprintln!("{f}: probe={:?} apply={:?}", probe.as_ref().map(|i| i.tracks.len()), applied.as_ref().map(|r| r.1));
+            if applied.is_err() {
+                assert_eq!(std::fs::read(&p).unwrap(), before, "{f} changed although the edit failed");
+            }
+        }
     }
 }
