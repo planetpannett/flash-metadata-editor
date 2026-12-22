@@ -100,9 +100,11 @@ mod tests {
     #[test]
     fn second_launch_hands_over_files() {
         let first = claim(&[]).expect("first instance");
-        let handed = claim(&[PathBuf::from("/videos/a.mkv"), PathBuf::from("/videos/b.mkv")]);
+        let dir = std::env::temp_dir();
+        let files = vec![dir.join("a.mkv"), dir.join("b.mkv")];
+        let handed = claim(&files);
         assert!(handed.is_none(), "second launch should hand over");
         let got = first.rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(got, vec![PathBuf::from("/videos/a.mkv"), PathBuf::from("/videos/b.mkv")]);
+        assert_eq!(got, files);
     }
 }

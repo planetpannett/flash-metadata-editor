@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/icon-256.png" width="112" alt="Flash Metadata Editor logo"></p>
+<p align="center"><img src="docs/hero.png" alt="Flash Metadata Editor"></p>
 
 <h1 align="center">Flash Metadata Editor</h1>
 
@@ -19,12 +19,19 @@ Got a season of episodes where the wrong audio track plays first, the subtitles 
 - **Cover art** from `cover.jpg` / `poster.jpg` / `folder.jpg` in each file's folder, or one image for all.
 - **MKV extras**: chapters, Matroska tags files, attachments (fonts etc.) and extra mkvpropedit parameters.
 
+<p align="center"><img src="docs/files.png" width="49%" alt="Files"> <img src="docs/rules.png" width="49%" alt="Audio rules"></p>
+<p align="center"><img src="docs/general.png" width="49%" alt="Title, tags and cover art"> <img src="docs/preview.png" width="49%" alt="Preview"></p>
+
 ## Safe by design
 
 - **Preview first**: see exactly what will change in every file (before → after), what's already right, and anything that can't be done for that file type.
 - **Undo any batch**: before a file is changed, what's needed to put it back is saved (a few KB, never the video). Recent batches can be undone from *Output & history*.
 - **Never rewrites your files**: MKV and WebM are edited in place with MKVToolNix's mkvpropedit. MP4, M4V and MOV are edited directly: the new details are written in place, or, if they don't fit, added at the end of the file. The video data is never moved or copied.
 - **Keeps "date modified"** (optional), so Plex doesn't treat edited files as new.
+
+<p align="center"><img src="docs/history.png" width="49%" alt="Output and history with Undo"> <img src="docs/settings.png" width="49%" alt="Settings"></p>
+
+<sub>Pictures are design previews of the app.</sub>
 
 ## Fast
 

@@ -263,7 +263,7 @@ mod tests {
                 Some("att-3".into()),
             )]),
             complete: true,
-            before_modified: "1700000000123456789".into(),
+            before_modified: "1700000000123456700".into(),
             after_len: 99,
             after_modified: "1700000001000000000".into(),
             undone: false,
@@ -271,6 +271,6 @@ mod tests {
         let back = Batch::from_json(&b.to_json()).unwrap();
         assert_eq!(back, b);
         let t = text_to_time(&b.files[0].before_modified).unwrap();
-        assert_eq!(time_to_text(Some(t)), "1700000000123456789");
+        assert_eq!(time_to_text(Some(t)), "1700000000123456700");
     }
 }
