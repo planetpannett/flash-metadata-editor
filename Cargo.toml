@@ -1,7 +1,7 @@
 # Flash Metadata Editor workspace: the app (this package) and its installer (setup/).
 # The version below is the ONLY place to change it: the app, the MSI and Setup.exe all use it.
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 license = "BSD-2-Clause"
 authors = ["Anthony Pannett"]

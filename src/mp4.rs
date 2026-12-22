@@ -877,6 +877,18 @@ fn write_at(f: &mut File, off: u64, bytes: &[u8]) -> Result<(), String> {
     f.write_all(bytes).map_err(|e| e.to_string())
 }
 
+/// A clear message when Windows won't let the file be changed.
+fn write_error(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => format!(
+            "Windows won't let the app change this file ({e}). It may be open in another program (a player, or Plex reading it), \
+             on a drive or share you can only read, or in a folder protected by Windows Security's Controlled folder access \
+             (allow Flash Metadata Editor under Virus & threat protection > Ransomware protection)."
+        ),
+        _ => format!("Couldn't open the file for writing ({e})"),
+    }
+}
+
 /// What happened to the index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
@@ -890,7 +902,7 @@ pub fn apply(path: &Path, edit: &Edit) -> Result<(Restore, Placement), String> {
         .read(true)
         .write(true)
         .open(path)
-        .map_err(|e| format!("Couldn't open the file for writing ({e})"))?;
+        .map_err(write_error)?;
     let l = layout(&mut f)?;
     let mut moov = read_moov(&mut f, &l)?;
     apply_to_moov(&mut moov, edit)?;
@@ -957,7 +969,7 @@ pub fn apply(path: &Path, edit: &Edit) -> Result<(Restore, Placement), String> {
 
 /// Put a file back exactly as it was before `apply`.
 pub fn undo(path: &Path, r: &Restore) -> Result<(), String> {
-    let mut f = OpenOptions::new().read(true).write(true).open(path).map_err(|e| e.to_string())?;
+    let mut f = OpenOptions::new().read(true).write(true).open(path).map_err(write_error)?;
     // patches were recorded in the order they were made: undo in reverse
     for (off, bytes) in r.patches.iter().rev() {
         write_at(&mut f, *off, bytes)?;

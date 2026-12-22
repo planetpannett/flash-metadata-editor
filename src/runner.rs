@@ -156,12 +156,40 @@ fn modified(p: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
+/// Read-only files are made writable for the edit, then set back to read-only.
+fn with_writable(file: &Path, work: impl FnOnce() -> Outcome) -> Outcome {
+    let read_only = std::fs::metadata(file).map(|m| m.permissions().readonly()).unwrap_or(false);
+    if read_only {
+        if let Err(e) = set_read_only(file, false) {
+            let mut log = Vec::new();
+            return failed(&mut log, format!("This file is read-only and couldn't be made writable ({e})"));
+        }
+    }
+    let mut out = work();
+    if read_only {
+        let _ = set_read_only(file, true);
+        out.log.insert(0, (LogKind::Info, "The file is read-only: it was made writable for the edit and set back to read-only afterwards".into()));
+    }
+    out
+}
+
+fn set_read_only(file: &Path, on: bool) -> std::io::Result<()> {
+    let mut perm = std::fs::metadata(file)?.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(on);
+    std::fs::set_permissions(file, perm)
+}
+
 fn failed(log: &mut Vec<(LogKind, String)>, msg: String) -> Outcome {
     log.push((LogKind::Error, msg));
     Outcome { status: Status::Failed, log: std::mem::take(log), record: None }
 }
 
 fn edit(plan: &FilePlan, data: &str, o: &Options) -> Outcome {
+    with_writable(&plan.file, || edit_inner(plan, data, o))
+}
+
+fn edit_inner(plan: &FilePlan, data: &str, o: &Options) -> Outcome {
     let file = &plan.file;
     let mut log = Vec::new();
     let before = modified(file);
@@ -291,6 +319,10 @@ fn edit(plan: &FilePlan, data: &str, o: &Options) -> Outcome {
 }
 
 fn undo(r: &FileRecord, dir: &Path, o: &Options) -> Outcome {
+    with_writable(&r.path, || undo_inner(r, dir, o))
+}
+
+fn undo_inner(r: &FileRecord, dir: &Path, o: &Options) -> Outcome {
     let mut log = Vec::new();
     let file = &r.path;
     let now = probe::stamp(file);
