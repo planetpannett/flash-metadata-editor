@@ -338,7 +338,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("fme-recover-{}", std::process::id()));
         let dir = root.join("batch");
         std::fs::create_dir_all(&dir).unwrap();
-        let video = root.join("A \"film\".mp4");
+        let video = root.join("A film é.mp4");
         let orig: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&video, &orig).unwrap();
         let r = crate::mp4::Restore { original_len: 5000, patches: vec![(100, orig[100..400].to_vec())] };
