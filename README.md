@@ -82,7 +82,7 @@ Needs [Rust](https://rustup.rs) and, for the installers, the [.NET SDK](https://
 
 ## Credits and licence
 
-Flash Metadata Editor is © 2026 Anthony Pannett, released under the BSD 2-Clause licence (see [LICENSE.txt](LICENSE.txt)).
+Flash Metadata Editor is free and open source, under the BSD 2-Clause licence (see [LICENSE.txt](LICENSE.txt)).
 
 It began as a modernised take on JMkvpropedit by Bruno Barbieri, a Java front end for mkvpropedit, and has since been rewritten from scratch in Rust with MP4 / MOV support of its own.
 
