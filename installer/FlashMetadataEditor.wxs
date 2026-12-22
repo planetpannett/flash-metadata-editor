@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Flash Metadata Editor - Windows Installer package (WiX Toolset v4 or newer).
+  Built by make-installers.bat (or GitHub Actions); normally you don't need to edit this file.
+
+  * Per-user install: no admin rights needed, installs to
+    %LocalAppData%\Programs\Flash Metadata Editor (can be changed).
+  * Includes MKVToolNix (mkvpropedit, mkvmerge, mkvextract) in a "mkvtoolnix" subfolder.
+  * Upgrades: the UpgradeCode below must NEVER change. A newer version
+    replaces the files of any older one; settings, presets and undo history
+    are kept (they live in HKCU\Software\Flash Metadata Editor and %LocalAppData%).
+  * Also removes Flash MKV Editor, this app's earlier name.
+  * Silent install:  msiexec /i FlashMetadataEditor-x.y.z-x64.msi /qn
+    Pick features:   ADDLOCAL=Main,StartMenu,Desktop,ContextMenu
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="Flash Metadata Editor"
+           Manufacturer="Flash"
+           Version="$(var.Version)"
+           UpgradeCode="{EC10E7D0-219E-4DDD-B0D2-11EA878243A1}"
+           Scope="perUser"
+           Language="1033"
+           Compressed="yes">
+
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of [ProductName] is already installed. Uninstall it first if you want to go back to this version." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Flash MKV Editor (the earlier name, any version) is removed -->
+    <Upgrade Id="{79E48DC6-CA39-404E-93F0-ED697A1711B9}">
+      <UpgradeVersion Minimum="0.0.0" IncludeMinimum="yes" Maximum="99.0.0" IncludeMaximum="yes"
+                      OnlyDetect="no" IgnoreRemoveFailure="yes" Property="OLDFLASHMKVEDITOR" />
+    </Upgrade>
+
+    <!-- Apps & Features entry -->
+    <Icon Id="AppIcon" SourceFile="$(var.AssetsDir)\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/planetpannett/flash-metadata-editor" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
+
+    <!-- On upgrade, install to the same folder as before -->
+    <Property Id="INSTALLFOLDER">
+      <RegistrySearch Id="PreviousFolder" Root="HKCU" Key="Software\Flash Metadata Editor\Install" Name="Folder" Type="raw" />
+    </Property>
+
+    <!-- Branded wizard: Welcome, Licence, Features (with Browse for the folder), Install -->
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.InstallerDir)\license.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.InstallerDir)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.InstallerDir)\dialog.bmp" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Flash Metadata Editor">
+          <Directory Id="ToolsDir" Name="mkvtoolnix" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="Main" Title="Flash Metadata Editor" Description="The program itself, with MKVToolNix for MKV and WebM files."
+             Level="1" AllowAbsent="no" Display="expand" ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentRef Id="MainExe" />
+      <ComponentRef Id="MkvToolNix" />
+      <Feature Id="StartMenu" Title="Start menu shortcut" Description="Adds Flash Metadata Editor to the Start menu." Level="1">
+        <ComponentRef Id="StartMenuShortcut" />
+      </Feature>
+      <Feature Id="Desktop" Title="Desktop shortcut" Description="Puts a Flash Metadata Editor shortcut on your desktop." Level="1">
+        <ComponentRef Id="DesktopShortcut" />
+      </Feature>
+      <Feature Id="ContextMenu" Title="Right-click menu" Description="Adds &quot;Edit with Flash Metadata Editor&quot; to video files and folders in Explorer." Level="1">
+        <ComponentRef Id="ContextMenu" />
+      </Feature>
+    </Feature>
+
+    <!-- The program. Per-user components use an HKCU registry value as key path. -->
+    <Component Id="MainExe" Directory="INSTALLFOLDER" Guid="{408CF743-E853-4D28-B610-4F25BAEE0F6E}">
+      <File Id="AppExe" Source="$(var.AppExe)" Name="FlashMetadataEditor.exe" KeyPath="no" />
+      <File Id="LicenseTxt" Source="$(var.ProjectDir)\LICENSE.txt" Name="LICENSE.txt" KeyPath="no" />
+      <RegistryValue Root="HKCU" Key="Software\Flash Metadata Editor\Install" Name="Main" Type="integer" Value="1" KeyPath="yes" />
+      <RegistryValue Root="HKCU" Key="Software\Flash Metadata Editor\Install" Name="Folder" Type="string" Value="[INSTALLFOLDER]" />
+      <RegistryValue Root="HKCU" Key="Software\Flash Metadata Editor\Install" Name="Version" Type="string" Value="$(var.Version)" />
+      <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+
+      <!-- Appear in Explorer's "Open with" list for video files -->
+      <RegistryValue Root="HKCU" Key="Software\Classes\FlashMetadataEditor.Video" Type="string" Value="Video file" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\FlashMetadataEditor.Video\DefaultIcon" Type="string" Value="&quot;[#AppExe]&quot;,0" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\FlashMetadataEditor.Video\shell\open\command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;" />
+      <?foreach EXT in mkv;mk3d;webm;mp4;m4v;mov ?>
+      <RegistryValue Root="HKCU" Key="Software\Classes\.$(EXT)\OpenWithProgids" Name="FlashMetadataEditor.Video" Type="string" Value="" />
+      <?endforeach?>
+      <RegistryValue Root="HKCU" Key="Software\Classes\Applications\FlashMetadataEditor.exe" Name="FriendlyAppName" Type="string" Value="Flash Metadata Editor" />
+    </Component>
+
+    <!-- MKVToolNix (GPL v2, https://mkvtoolnix.download), used for MKV and WebM files -->
+    <Component Id="MkvToolNix" Directory="ToolsDir" Guid="{BCFAFB19-F3EA-43EB-B9A8-9CE54967FC4A}">
+      <File Id="Mkvpropedit" Source="$(var.ToolsDir)\mkvpropedit.exe" Name="mkvpropedit.exe" KeyPath="no" />
+      <File Id="Mkvmerge" Source="$(var.ToolsDir)\mkvmerge.exe" Name="mkvmerge.exe" KeyPath="no" />
+      <File Id="Mkvextract" Source="$(var.ToolsDir)\mkvextract.exe" Name="mkvextract.exe" KeyPath="no" />
+      <File Id="ToolsCopying" Source="$(var.ToolsDir)\COPYING.txt" Name="COPYING.txt" KeyPath="no" />
+      <File Id="ToolsNotice" Source="$(var.ToolsDir)\README.txt" Name="README.txt" KeyPath="no" />
+      <RegistryValue Root="HKCU" Key="Software\Flash Metadata Editor\Install" Name="MKVToolNix" Type="integer" Value="1" KeyPath="yes" />
+      <RemoveFolder Id="RemoveToolsDir" Directory="ToolsDir" On="uninstall" />
+    </Component>
+
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="{81DE54C6-3EBC-44AF-9C99-5D896B3F53DF}">
+      <Shortcut Id="StartMenuLink" Name="Flash Metadata Editor" Description="Batch edit titles, tracks, languages, tags and cover art of video files"
+                Target="[#AppExe]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+      <RegistryValue Root="HKCU" Key="Software\Flash Metadata Editor\Install" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="{B93B25A3-E145-488F-9BD4-5A5CF5EDEAFB}">
+      <Shortcut Id="DesktopLink" Name="Flash Metadata Editor" Description="Batch edit titles, tracks, languages, tags and cover art of video files"
+                Target="[#AppExe]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+      <RegistryValue Root="HKCU" Key="Software\Flash Metadata Editor\Install" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- "Edit with Flash Metadata Editor" on video files and on folders.
+         MultiSelectModel=Player allows any number of selected files; the app
+         collects them into one window. -->
+    <Component Id="ContextMenu" Directory="INSTALLFOLDER" Guid="{3FB3C83E-4857-4444-9BFA-79B6231A5BF5}">
+      <RegistryValue Root="HKCU" Key="Software\Flash Metadata Editor\Install" Name="ContextMenu" Type="integer" Value="1" KeyPath="yes" />
+      <?foreach EXT in mkv;mk3d;webm;mp4;m4v;mov ?>
+      <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.$(EXT)\shell\FlashMetadataEditor">
+        <RegistryValue Type="string" Value="Edit with Flash Metadata Editor" />
+        <RegistryValue Name="Icon" Type="string" Value="&quot;[#AppExe]&quot;,0" />
+        <RegistryValue Name="MultiSelectModel" Type="string" Value="Player" />
+        <RegistryValue Key="command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;" />
+      </RegistryKey>
+      <?endforeach?>
+      <RegistryKey Root="HKCU" Key="Software\Classes\Directory\shell\FlashMetadataEditor">
+        <RegistryValue Type="string" Value="Edit with Flash Metadata Editor" />
+        <RegistryValue Name="Icon" Type="string" Value="&quot;[#AppExe]&quot;,0" />
+        <RegistryValue Key="command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;" />
+      </RegistryKey>
+    </Component>
+  </Package>
+</Wix>

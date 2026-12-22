@@ -1,0 +1,19 @@
+[package]
+name = "flash-metadata-editor-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Flash Metadata Editor Setup - install wizard"
+build = "build.rs"
+
+[[bin]]
+name = "FlashMetadataEditor-Setup"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "=0.29.1"
+rfd = "=0.15.0"
+
+[build-dependencies]
+winresource = "0.1"

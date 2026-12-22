@@ -1,0 +1,68 @@
+# Builds Flash Metadata Editor and its installers on GitHub's Windows machines.
+# Every push: the installers are attached to the run under "Artifacts".
+# Pushing a tag like v1.0.0 (or publishing a release for it) also attaches them to that release.
+name: Build installers
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      WIX_VERSION: 6.0.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test --release -p flash-metadata-editor
+
+      - name: Get MKVToolNix
+        shell: pwsh
+        run: ./get-mkvtoolnix.ps1
+
+      - name: Install WiX
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          wix extension add -g "WixToolset.UI.wixext/$env:WIX_VERSION"
+
+      - name: Build app, MSI and Setup.exe
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          cargo build --release -p flash-metadata-editor
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $msi = "$PWD\dist\FlashMetadataEditor-$version-x64.msi"
+          wix build installer\FlashMetadataEditor.wxs -arch x64 -ext "WixToolset.UI.wixext/$env:WIX_VERSION" `
+            -d "Version=$version" -d "AppExe=$PWD\target\release\FlashMetadataEditor.exe" -d "AssetsDir=$PWD\assets" `
+            -d "InstallerDir=$PWD\installer" -d "ProjectDir=$PWD" -d "ToolsDir=$PWD\vendor\mkvtoolnix" -o $msi
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $env:FLASH_MSI = $msi
+          cargo build --release -p flash-metadata-editor-setup
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item "target\release\FlashMetadataEditor-Setup.exe" "dist\FlashMetadataEditor-$version-Setup.exe"
+          Remove-Item dist\*.wixpdb -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers
+          path: dist/*
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: dist/*
